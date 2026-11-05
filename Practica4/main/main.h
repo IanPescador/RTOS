@@ -3,10 +3,12 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdbool.h>
 #include "freertos/FreeRTOS.h"
 #include "sdkconfig.h"
 #include "driver/uart.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 // Tareas a crear
 void TaskPlayer (void *pvParameters);
@@ -36,19 +38,32 @@ void delayMs(uint16_t ms);
 #define CHAR_PELOTA 254
 #define POS_ROW_RAQUETA_ESP  0          // Raqueta de la computadora
 #define POS_ROW_RAQUETA_PC 23           // Raqueta del usuario
-#define POS_ROW_PUNTO 24                // Renglon del Punto
 #define LEFT 'a'                        // Tecla para ir a la izquierda
 #define RIGHT 'd'                       // Tecla para ir a la derecha
 
-unsigned char pongScreen[PONG_SCREEN_ROWS][PONG_SCREEN_COLS]; // Pong Screen variable global
+unsigned char pongScreen[PONG_SCREEN_ROWS][PONG_SCREEN_COLS];
+
+typedef enum {
+    GAME_RUNNING,
+    GAME_ESP_LOST,      // la pelota pasó la raqueta de la computadora (No deberia poder ocurrir)
+    GAME_PLAYER_LOST    // la pelota pasó la raqueta del usuario
+} GameState_t;
 
 // FUNCIONES PARA EL JUEGO PONG
 void initPongScreen(void);                          // Funcion para inicializar la pantalla del pong 25 renglones x 80 columnas
 void printPongScreen(void);                         // Funcion para imprimir la pantalla del pong 25 renglones x 80 columnas
-void updatePongState(void);                         // Funcion para actualizar el estado del juego
 void moveRaqueta(int raqueta, int *posX, int newX); // Funcion para mover las raquetas
 void movePC(void);                                  // Funcion para mover la raqueta del jugador
 void moveESP(void);                                 // Funcion para mover la raqueta del ESP
 void moveBall(void);                                // Funcion para mover la pelota
+GameState_t checkGameState(void);   // Decide si el juego terminó (la llama TaskGameMaster)
+
+// Variables para el juego Pong
+int raquetaEspX;       // columna donde empieza la raqueta de la computadora
+int raquetaPcX;        // columna donde empieza la raqueta del usuario
+int ballX, ballY;      // posicion de la pelota (columna, renglon)
+int ballDx, ballDy;    // pendiente de la recta: m = ballDy / ballDx
+volatile bool gameOver = false;
+SemaphoreHandle_t gameMutex;
 
 #endif /* MAIN_H */

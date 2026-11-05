@@ -167,92 +167,121 @@ void moveESP(void){
 //   Rebote en paredes: dx = -dx
 //   Rebote en raqueta: dy = -dy
 void moveBall(void){
-    // Depende donde pegue la pelota en la raqueta cambia el angulo de dx
     static const int reboteRaqueta[RAQUETA_LEN] = { -2, -1, -1, 1, 1, 2 };
 
-    pongScreen[ballY][ballX] = ' '; //Borrar donde estaba la pelota
+    // Si la pelota ya llegó a un renglón de raqueta sin rebotar, se queda quieta
+    // (evita salirse del arreglo mientras el GameMaster decide)
+    if (ballY <= POS_ROW_RAQUETA_ESP || ballY >= POS_ROW_RAQUETA_PC)
+        return;
 
-    int nx = ballX + ballDx; // Siguiente punto x
-    int ny = ballY + ballDy; // Siguiente punto y
+    pongScreen[ballY][ballX] = ' ';
+
+    int nx = ballX + ballDx;
+    int ny = ballY + ballDy;
 
     // Rebote con las paredes
     if (nx < 0) {
         nx = 1;
-        ballDx = -ballDx; // Cambio de sentido x
+        ballDx = -ballDx;
     }
     if (nx > PONG_SCREEN_COLS - 1) {
         nx = PONG_SCREEN_COLS - 2;
-        ballDx = -ballDx; // Cambio de sentido x
+        ballDx = -ballDx;
     }
 
-    if (ny == POS_ROW_RAQUETA_ESP) { // Llego a la posicion de la raqueta del ESP
-        if (nx >= raquetaEspX && nx < raquetaEspX + RAQUETA_LEN) { // Revisar si toco la raqueta
-            ballDy = -ballDy; // Cambio de sentido y
-            ballDx = reboteRaqueta[nx - raquetaEspX]; // Cambio del rebote en x
-            ny = ballY; // La pelota se queda donde mismo en y
-        } else {
-            gameOver = true; // El ESP fallo se acaba el juego (No deberia ser posible)
+    // Rebote con raquetas: si no pega, simplemente avanza al renglón de la raqueta
+    if (ny == POS_ROW_RAQUETA_ESP) {
+        if (nx >= raquetaEspX && nx < raquetaEspX + RAQUETA_LEN) {
+            ballDy = -ballDy;
+            ballDx = reboteRaqueta[nx - raquetaEspX];
+            ny = ballY;
         }
-    } else if (ny == POS_ROW_RAQUETA_PC) { // Llego a la posicion de la raqueta del Jugador
-        if (nx >= raquetaPcX && nx < raquetaPcX + RAQUETA_LEN) { // Revisar si toco la raqueta
-            ballDy = -ballDy; // Cambio de sentido y
-            ballDx = reboteRaqueta[nx - raquetaPcX]; // Cambio del rebote en x
-            ny = ballY; // La pelota se queda donde mismo en y
-        } else {
-            gameOver = true; // El Jugador fallo se acaba el juego             
+    } else if (ny == POS_ROW_RAQUETA_PC) {
+        if (nx >= raquetaPcX && nx < raquetaPcX + RAQUETA_LEN) {
+            ballDy = -ballDy;
+            ballDx = reboteRaqueta[nx - raquetaPcX];
+            ny = ballY;
         }
     }
 
-    ballX = nx; // Nueva posicion x de la pelota 
-    ballY = ny; // Nueva posicion y de la pelota
-    pongScreen[ballY][ballX] = CHAR_PELOTA; // Dibujar la pelota en su nueva posicion
+    ballX = nx;
+    ballY = ny;
+    pongScreen[ballY][ballX] = CHAR_PELOTA;
 }
 
-// Una pasada del juego
-void updatePongState(){
-    movePC();       // Movimiento de la raqueta del jugador
-    moveESP();      // Movimiento de la raqueta de la computadora sigue la pelota
-    moveBall();     // Movimiento de la pelota
-    printPongScreen();
+// Decide si el juego terminó. Se llama con el mutex tomado.
+GameState_t checkGameState(void){
+    if (ballY <= POS_ROW_RAQUETA_ESP) 
+        return GAME_ESP_LOST;
+    if (ballY >= POS_ROW_RAQUETA_PC)  
+        return GAME_PLAYER_LOST;
+    return GAME_RUNNING;
 }
 
-void TaskGameMaster (void *pvParameters){
-    bool gameOver = false;
+void TaskGameMaster(void *pvParameters){
+    GameState_t state = GAME_RUNNING;
+
+    while (state == GAME_RUNNING) {
+        xSemaphoreTake(gameMutex, portMAX_DELAY);
+        state = checkGameState();
+        printPongScreen();              // el último cuadro muestra dónde falló
+        xSemaphoreGive(gameMutex);
+
+        if (state != GAME_RUNNING)
+            gameOver = true;            // avisa a las demás tareas que se terminen
+
+        delayMs(20);
+    }
+
+    UART0_AddCursor();
+    UART0_Gotoxy(1, 25);
+    if (state == GAME_ESP_LOST)
+        UART0_Puts("GANASTE");
+    else
+        UART0_Puts("GAME OVER");
+
+    vTaskDelete(NULL);
 }
 
 void TaskPlayer (void *pvParameters){
-    int raquetaPcX;        // columna donde empieza la raqueta del usuario
+    while (!gameOver) {
+        xSemaphoreTake(gameMutex, portMAX_DELAY);
+        movePC();
+        xSemaphoreGive(gameMutex);
+        delayMs(20);
+    }
+    vTaskDelete(NULL);
 }
 
 void TaskESP (void *pvParameters){
-    int raquetaEspX;       // columna donde empieza la raqueta de la computadora
+    while (!gameOver) {
+        xSemaphoreTake(gameMutex, portMAX_DELAY);
+        moveESP();
+        xSemaphoreGive(gameMutex);
+        delayMs(50);
+    }
+    vTaskDelete(NULL);
 }
 
 void TaskBall (void *pvParameters){
-    int ballX, ballY;      // posicion de la pelota (columna, renglon)
-    int ballDx, ballDy;    // pendiente de la recta: m = ballDy / ballDx
+    while (!gameOver) {
+        xSemaphoreTake(gameMutex, portMAX_DELAY);
+        moveBall();
+        xSemaphoreGive(gameMutex);
+        delayMs(50);
+    }
+    vTaskDelete(NULL);
 }
 
 void app_main(void)
 {
-    // UART0_Init();
-    // UART0_SetTheme();
-    // UART0_ClrScr();
+    UART0_Init();
+    UART0_SetTheme();
+    UART0_ClrScr();
+    UART0_RemoveCursor();
 
-    // UART0_RemoveCursor();
-
-    // initPongScreen();
-    // printPongScreen();
-
-    // while (!gameOver)
-    // {
-    //     updatePongState();
-    //     delayMs(50);
-    // }
-
-    // UART0_AddCursor();
-    // UART0_Gotoxy(1,25); //Colocar al final de la pantalla
-    // UART0_Puts("GAME OVER");
+    initPongScreen();
+    gameMutex = xSemaphoreCreateMutex();
 
     xTaskCreate(
         TaskGameMaster,   // Función
@@ -289,6 +318,4 @@ void app_main(void)
         1,            // Prioridad
         NULL          // Handle opcional
     );
-
-
 }
